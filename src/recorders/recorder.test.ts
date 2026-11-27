@@ -39,6 +39,15 @@ let store: RecorderStore
 let allowed = true
 beforeEach(() => {
   vi.useFakeTimers()
+  for (const name of ['localStorage', 'sessionStorage']) {
+    const data = new Map<string, string>()
+    vi.stubGlobal(name, {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+      removeItem: (key: string) => data.delete(key),
+      clear: () => data.clear(),
+    })
+  }
   allowed = true
   store = new RecorderStore(() => allowed, vi.fn())
   store.sync([config])
@@ -110,13 +119,13 @@ describe('recorder command lifecycle', () => {
     })
     expect(adapter.command).not.toHaveBeenCalled()
   })
-  it('restores control intent within the tab only after fresh verified state', async () => {
-    const data = new Map<string, string>()
-    vi.stubGlobal('sessionStorage', {
-      getItem: (key: string) => data.get(key),
-      setItem: (key: string, value: string) => data.set(key, value),
-    })
+  it('restores control after a week and a new browser session only after a fresh read', async () => {
     const { adapter } = await fixture()
+    store.dispose()
+    sessionStorage.clear()
+    vi.setSystemTime(Date.now() + 7 * 24 * 60 * 60 * 1000)
+    store = new RecorderStore(() => allowed, vi.fn())
+    store.sync([config])
     store.attach('test', adapter)
     expect(store.getSnapshot().test.enabled).toBe(false)
     await store.refresh('test')
@@ -125,6 +134,21 @@ describe('recorder command lifecycle', () => {
     store.attach('test', adapter)
     await store.refresh('test')
     expect(store.getSnapshot().test.enabled).toBe(false)
+    expect(adapter.command).not.toHaveBeenCalled()
+  })
+  it('migrates an existing session control choice into persistent storage', async () => {
+    const key = 'signalshade-recorder-control:test:http://10.0.0.2:HELO'
+    sessionStorage.setItem(key, 'true')
+    const adapter: RecorderAdapter = {
+      read: vi.fn(async () => snapshot()),
+      command: vi.fn(),
+      dispose: vi.fn(),
+    }
+    store.attach(config.id, adapter)
+    await store.refresh(config.id)
+    expect(store.getSnapshot().test.enabled).toBe(true)
+    expect(localStorage.getItem(key)).toBe('true')
+    expect(sessionStorage.getItem(key)).toBeNull()
     expect(adapter.command).not.toHaveBeenCalled()
   })
   it('remembers only successful connections for automatic monitoring', async () => {
@@ -230,23 +254,23 @@ describe('recorder command lifecycle', () => {
     await store.command('test', 'record')
     expect(adapter.command).not.toHaveBeenCalled()
   })
-  it('shows observed elapsed time if a Ki Pro is already recording when connected', async () => {
-    let state: RecorderSnapshot['state'] = 'recording'
+  it('uses only the current device-reported duration for a recording Ki Pro', async () => {
     store.sync([{ ...config, model: 'Ki Pro Ultra 12G' }])
     const adapter: RecorderAdapter = {
-      read: vi.fn(async () => snapshot(state)),
+      read: vi.fn(async () => snapshot('recording')),
       command: vi.fn(),
       dispose: vi.fn(),
     }
     store.attach(config.id, adapter)
     await store.refresh(config.id)
     expect(store.getSnapshot().test).toMatchObject({
-      duration: '00:00:00',
-      durationKind: 'observed',
+      state: 'recording',
+      duration: undefined,
+      durationKind: undefined,
     })
     await vi.advanceTimersByTimeAsync(3200)
     await store.refresh(config.id)
-    expect(store.getSnapshot().test.duration).toBe('00:00:03')
+    expect(store.getSnapshot().test.duration).toBeUndefined()
     vi.mocked(adapter.read).mockResolvedValueOnce({
       ...snapshot('recording'),
       duration: '00:10:00:12',
@@ -257,11 +281,23 @@ describe('recorder command lifecycle', () => {
       duration: '00:10:00:12',
       durationKind: 'clip',
     })
-    state = 'idle'
     await store.refresh(config.id)
-    state = 'recording'
+    expect(store.getSnapshot().test).toMatchObject({
+      state: 'recording',
+      duration: undefined,
+      durationKind: undefined,
+    })
+  })
+  it('shows labeled observed elapsed time on HELO when it reports no duration', async () => {
+    const { setState } = await fixture()
+    setState('recording')
     await store.refresh(config.id)
-    expect(store.getSnapshot().test).toMatchObject({ duration: '00:00:00', durationKind: 'observed' })
+    await vi.advanceTimersByTimeAsync(3200)
+    await store.refresh(config.id)
+    expect(store.getSnapshot().test).toMatchObject({
+      duration: '00:00:03',
+      durationKind: 'observed',
+    })
   })
   it('discards late polls after disconnect and freezes the last duration on failure', async () => {
     const { adapter } = await fixture()

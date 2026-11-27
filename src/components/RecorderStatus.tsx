@@ -36,23 +36,25 @@ export function RecorderStatus({
   snapshot: RecorderSnapshot
 }) {
   const warnings = recorderWarnings({ ...snapshot, issue: undefined }, config)
+  const { duration } = recorderSummary(snapshot, Date.now())
   return (
     <div className="recorder-status-summary">
       <div className="recorder-status-top">
         <strong className={snapshot.state === 'recording' ? 'text-recording' : ''}>
           {recorderStateLabel[snapshot.state]}
         </strong>
-        <span
-          className="mono"
-          title={
-            snapshot.durationKind === 'observed'
-              ? 'Elapsed since SignalShade first saw this recording'
-              : 'Reported clip duration'
-          }
-        >
-          {snapshot.durationKind === 'observed' ? '~' : ''}
-          {snapshot.duration ?? '—'}
-        </span>
+        {duration && (
+          <span
+            className="mono"
+            title={
+              snapshot.durationKind === 'observed'
+                ? 'Elapsed since SignalShade first saw this recording'
+                : 'Reported clip duration'
+            }
+          >
+            {duration}
+          </span>
+        )}
       </div>
       {warnings.length > 0 && (
         <p className="text-warning">

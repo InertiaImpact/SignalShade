@@ -2,6 +2,7 @@ import { message } from '../adapters/aja'
 import { AjaRecorderAdapter } from './aja'
 import { DemoRecorderAdapter } from './demo'
 import { notifyDemoChange } from '../core/demo-feedback'
+import { controlPreference } from '../core/control-preferences'
 import {
   disconnected,
   durationText,
@@ -113,20 +114,12 @@ export class RecorderStore {
     return `signalshade-recorder-control:${scope ? scope + ':' : ''}${id}:${config?.address}:${config?.model}`
   }
   private controlPreference(id: string) {
-    try {
-      return sessionStorage.getItem(this.preferenceKey(id)) === 'true'
-    } catch {
-      return false
-    }
+    return controlPreference(this.preferenceKey(id)) === 'true'
   }
   private rememberControl(id: string, enabled: boolean) {
     const c = this.connections.get(id)
     if (c) c.controlRequested = enabled
-    try {
-      sessionStorage.setItem(this.preferenceKey(id), String(enabled))
-    } catch {
-      /* Storage may be unavailable. */
-    }
+    controlPreference(this.preferenceKey(id), String(enabled))
   }
   enable(id: string, enabled: boolean) {
     if (!this.allowed()) return
@@ -154,6 +147,9 @@ export class RecorderStore {
   private accept(id: string, c: Connection, next: RecorderSnapshot) {
     if (!this.current(id, c)) return
     const before = this.state[id]
+    const estimateDuration = this.configs.some(
+      (config) => config.id === id && config.model.startsWith('HELO'),
+    )
     let recordingId = before?.recordingId
     if (
       next.state === 'recording' &&
@@ -161,17 +157,22 @@ export class RecorderStore {
         (next.recordingId && next.recordingId !== before.recordingId))
     ) {
       recordingId = next.recordingId ?? crypto.randomUUID()
-      c.observedStart = Date.now()
+      c.observedStart = estimateDuration ? Date.now() : undefined
     } else if (next.state !== 'recording') {
       recordingId = undefined
       c.observedStart = undefined
     }
-    if (!next.duration && next.state === 'recording' && c.observedStart !== undefined) {
-      next.duration = durationText((Date.now() - c.observedStart) / 1000)
-      next.durationKind = 'observed'
-    }
+    const observedDuration =
+      estimateDuration &&
+      !next.duration &&
+      next.state === 'recording' &&
+      c.observedStart !== undefined
+        ? durationText((Date.now() - c.observedStart) / 1000)
+        : undefined
     this.patch(id, {
       ...next,
+      duration: next.duration ?? observedDuration,
+      durationKind: observedDuration ? 'observed' : next.duration ? 'clip' : undefined,
       recordingId,
       enabled:
         c.controlRequested &&

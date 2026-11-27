@@ -20,6 +20,13 @@ beforeEach(async () => {
     getItem: (key: string) => session.get(key) ?? null,
     setItem: (key: string, value: string) => session.set(key, value),
     removeItem: (key: string) => session.delete(key),
+    clear: () => session.clear(),
+  })
+  const persistent = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => persistent.get(key) ?? null,
+    setItem: (key: string, value: string) => persistent.set(key, value),
+    removeItem: (key: string) => persistent.delete(key),
   })
   vi.stubGlobal('navigator', {
     locks: {
@@ -129,7 +136,7 @@ describe('command engine', () => {
     expect(cardsInView(store.getSnapshot().workspace, customView)).toEqual([second.id, first.id])
   })
 
-  it('restores saved processors independently after reload and restores writes only on a fresh match', async () => {
+  it('restores saved control choices after a week and a new browser session on a fresh match', async () => {
     const first = hardwareFixture()
     const changed = hardwareFixture('http://10.0.0.3')
     const offline = hardwareFixture('http://10.0.0.4')
@@ -158,6 +165,8 @@ describe('command engine', () => {
     const write = vi.spyOn(AjaAdapter.prototype, 'write')
     vi.mocked(loadWorkspace).mockResolvedValueOnce(stored(saved))
     store.dispose()
+    sessionStorage.clear()
+    vi.setSystemTime(Date.now() + 7 * 24 * 60 * 60 * 1000)
     store = new DeskStore()
     await store.initialize()
 
@@ -207,7 +216,7 @@ describe('command engine', () => {
     expect(write).not.toHaveBeenCalled()
   })
 
-  it('connects and reconnects hardware without enabling writes', async () => {
+  it('starts new hardware read-only and restores its chosen control state on reconnect', async () => {
     const { channel, adapter, result } = hardwareFixture(undefined, false)
     const device = () =>
       store.getSnapshot().workspace.devices.find((d) => d.id === channel.deviceId)
@@ -218,7 +227,32 @@ describe('command engine', () => {
     expect(adapter.write).not.toHaveBeenCalled()
     store.armDevice(channel.deviceId, true)
     store.connect(adapter, result, 'Test hardware')
+    expect(device()?.armed).toBe(true)
+    store.armDevice(channel.deviceId, false)
+    store.connect(adapter, result, 'Test hardware')
     expect(device()?.armed).toBe(false)
+    expect(adapter.write).not.toHaveBeenCalled()
+  })
+  it('retains enabled control through a failed read and restores it after reconnecting', async () => {
+    const { channel, adapter, result } = hardwareFixture()
+    vi.mocked(adapter.read).mockRejectedValueOnce(new Error('Temporary network loss'))
+    await store.refresh()
+    expect(store.getSnapshot().workspace.devices.at(-1)).toMatchObject({
+      status: 'offline',
+      armed: false,
+    })
+    store.connect(
+      adapter,
+      {
+        ...result,
+        channels: [{ ...channel, updatedAt: Date.now() }],
+      },
+      'Test hardware',
+    )
+    expect(store.getSnapshot().workspace.devices.at(-1)).toMatchObject({
+      status: 'online',
+      armed: true,
+    })
     expect(adapter.write).not.toHaveBeenCalled()
   })
 

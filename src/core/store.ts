@@ -1,4 +1,5 @@
 import { AjaAdapter, message } from '../adapters/aja'
+import { controlPreference } from './control-preferences'
 import { commonValue, isCompatible, quantize } from './color'
 import { demoWorkspace, emptyWorkspace, demoDevice } from './demo'
 import {
@@ -137,9 +138,9 @@ export class DeskStore {
   private rememberProcessorControl(device: Device, armed: boolean) {
     if (device.simulated) return
     const channels = this.state.workspace.channels.filter((c) => c.deviceId === device.id)
-    sessionPreference(
+    controlPreference(
       processorControlKey(device, this.state.workspaceId),
-      armed ? processorControlSignature(device.model, device.firmware, channels) : null,
+      armed ? processorControlSignature(device.model, device.firmware, channels) : 'false',
     )
   }
   saveRecorders(recorders: RecorderConfig[]) {
@@ -627,8 +628,7 @@ export class DeskStore {
     const saved = this.state.workspace.devices.find(
       (device) => !device.simulated && device.address === result.address,
     )
-    this.installProcessor(adapter, result, label, saved)
-    if (saved) this.rememberProcessorControl(saved, false)
+    this.installProcessor(adapter, result, label, saved, !!saved)
   }
   private installProcessor(
     adapter: AjaAdapter,
@@ -685,7 +685,7 @@ export class DeskStore {
       result.channels.every(
         (c) => !!c.updatedAt && Date.now() - c.updatedAt <= 15000 && !c.issue,
       ) &&
-      sessionPreference(processorControlKey(saved, this.state.workspaceId)) ===
+      controlPreference(processorControlKey(saved, this.state.workspaceId)) ===
         processorControlSignature(result.model, firmware, result.channels)
     const device: Device = {
       id,
@@ -751,7 +751,6 @@ export class DeskStore {
           if (generation !== this.generation) return
           const current = this.state.workspace.devices.find((d) => d.id === saved.id)
           if (current?.status !== 'connecting') continue
-          this.rememberProcessorControl(current, false)
           const issue = controller.signal.aborted ? 'Reconnect timed out' : message(e)
           this.emit({
             workspace: {
@@ -1208,7 +1207,6 @@ export class DeskStore {
         }
       } catch (e) {
         if (generation !== this.generation || this.adapters.get(device.id) !== adapter) return
-        this.rememberProcessorControl(device, false)
         this.workspace({
           ...this.state.workspace,
           devices: this.state.workspace.devices.map((d) =>
